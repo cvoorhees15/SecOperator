@@ -18,19 +18,22 @@ Agent output, tool arguments, file paths, hostnames, and shell commands are untr
 ## Current tree
 
 ```
-cmd/secoperator/    CLI entrypoint
-Agents.md           project rules for agents working in this repo
-.grok/skills/       project skills (commit, review-local)
+cmd/secoperator/         CLI entrypoint
+cmd/secoperator-debug/   developer CLI; same command catalog as secoperator
+Agents.md                project rules for agents working in this repo
+.grok/skills/            project skills (commit, review-local)
 ```
 
-With no arguments the binary identifies itself. `help` describes the commands. `monitor` runs the supervision loop in `internal/harness` until the process is interrupted. Collectors, policy, and the audit log are not implemented yet. Put them in the packages below when you add them. Do not invent a second layout.
+With no arguments the secoperator binary identifies itself. `help` describes its commands. `monitor` runs the supervision loop in `internal/harness` until the process is interrupted. `cmd/secoperator-debug` is a separate command with the same catalog setup: a `[]cli.Command` in `cli.Verbs` order, overview text from `cli.WriteUsage`, and one help entry from `cli.WriteCommandHelp`. When a verb is added to the regular command, add it to `cli.Verbs` and handle it in both `cmd/secoperator` and `cmd/secoperator-debug`. Collectors, policy, and the audit log are not implemented yet. Put them in the packages below when you add them. Do not invent a second layout.
 
 ```
-cmd/secoperator/     command wiring only; keep policy and I/O out of main
-internal/harness/    run one agent session under supervision
-internal/observe/    collect process, filesystem, network, and tool events
-internal/policy/     evaluate events into allow, deny, or alert
-internal/audit/      append-only audit log
+cmd/secoperator/         command wiring only; keep policy and I/O out of main
+cmd/secoperator-debug/   developer command; same verbs, developer behavior
+internal/cli/            verb list and usage writing shared by both CLIs
+internal/harness/        run one agent session under supervision
+internal/observe/        collect process, filesystem, network, and tool events
+internal/policy/         evaluate events into allow, deny, or alert
+internal/audit/          append-only audit log
 ```
 
 `internal` packages stay unimportable outside this module. Export a small API from each package. The command in `cmd/secoperator` wires them together.
@@ -44,11 +47,14 @@ gofmt -w .
 go vet ./...
 go test ./...
 go build -o bin/secoperator ./cmd/secoperator
+go build -o bin/secoperator-debug ./cmd/secoperator-debug
 go run ./cmd/secoperator help
 go run ./cmd/secoperator monitor
+go run ./cmd/secoperator-debug help
+go run ./cmd/secoperator-debug monitor
 ```
 
-`go build` with no arguments compiles only the package in the current directory. This module's `main` package is `./cmd/secoperator`, so pass that path. Run `go test -race ./...` when a change shares memory across goroutines or starts a goroutine. Do not commit `bin/` or other build output.
+`go build` with no arguments compiles only the package in the current directory. The `main` packages are `./cmd/secoperator` and `./cmd/secoperator-debug`, so pass one of those paths. Run `go test -race ./...` when a change shares memory across goroutines or starts a goroutine. Do not commit `bin/` or other build output.
 
 ## Security invariants
 

@@ -9,17 +9,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/cvoorhees/secoperator/internal/cli"
 	"github.com/cvoorhees/secoperator/internal/harness"
 )
 
-// command is one CLI verb. help is first and monitor is second so usage
-// lists them in that order.
-type command struct {
-	name        string
-	usage       string
-	summary     string
-	description string
-}
+const (
+	binary = "secoperator"
+	intro  = "secoperator monitors AI agent activity for cybersecurity policy violations."
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -52,28 +49,19 @@ func run(ctx context.Context, w io.Writer, args []string) error {
 	}
 }
 
-func lookup(name string) (command, bool) {
-	for _, cmd := range commands {
-		if cmd.name == name {
-			return cmd, true
-		}
-	}
-	return command{}, false
-}
-
 func runHelp(w io.Writer, args []string) error {
 	if len(args) > 1 {
 		return fmt.Errorf("unexpected argument %q", args[1])
 	}
 	if len(args) == 0 {
-		writeUsage(w)
+		cli.WriteUsage(w, binary, intro, commands)
 		return nil
 	}
-	cmd, ok := lookup(args[0])
+	cmd, ok := cli.Lookup(commands, args[0])
 	if !ok {
 		return fmt.Errorf("unknown command %q", args[0])
 	}
-	fmt.Fprintf(w, "Usage:\n  secoperator %s\n\n%s\n", cmd.usage, cmd.description)
+	cli.WriteCommandHelp(w, binary, cmd)
 	return nil
 }
 
@@ -84,31 +72,19 @@ func runMonitor(ctx context.Context, w io.Writer, args []string) error {
 	return harness.Run(ctx, w)
 }
 
-func writeUsage(w io.Writer) {
-	fmt.Fprintln(w, "secoperator monitors AI agent activity for cybersecurity policy violations.")
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Usage:")
-	for _, cmd := range commands {
-		fmt.Fprintf(w, "  secoperator %s\n", cmd.usage)
-	}
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Commands:")
-	for _, cmd := range commands {
-		fmt.Fprintf(w, "  %-8s  %s\n", cmd.name, cmd.summary)
-	}
-}
-
-var commands = []command{
+// commands follows cli.Verbs. cmd/secoperator-debug keeps the same names, in
+// this order, and supplies the developer behavior for each one.
+var commands = []cli.Command{
 	{
-		name:        "help",
-		usage:       "help [command]",
-		summary:     "Show command help",
-		description: "Show help for secoperator or for one command.",
+		Name:        "help",
+		Usage:       "help [command]",
+		Summary:     "Show command help",
+		Description: "Show help for secoperator or for one command.",
 	},
 	{
-		name:        "monitor",
-		usage:       "monitor",
-		summary:     "Run the monitoring loop until interrupted",
-		description: "Run the primary monitoring loop. The loop supervises one agent session until the process receives an interrupt or termination signal.",
+		Name:        "monitor",
+		Usage:       "monitor",
+		Summary:     "Run the monitoring loop until interrupted",
+		Description: "Run the primary monitoring loop. The loop supervises one agent session until the process receives an interrupt or termination signal.",
 	},
 }

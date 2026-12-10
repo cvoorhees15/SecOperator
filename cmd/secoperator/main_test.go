@@ -5,7 +5,15 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/cvoorhees/secoperator/internal/cli"
 )
+
+func TestCommandsFollowSharedVerbs(t *testing.T) {
+	if err := cli.EqualVerbs(commands); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestRun(t *testing.T) {
 	const usage = `secoperator monitors AI agent activity for cybersecurity policy violations.
