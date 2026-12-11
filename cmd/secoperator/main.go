@@ -11,6 +11,7 @@ import (
 
 	"github.com/cvoorhees/secoperator/internal/cli"
 	"github.com/cvoorhees/secoperator/internal/harness"
+	"github.com/cvoorhees/secoperator/internal/provider"
 )
 
 const (
@@ -21,15 +22,18 @@ const (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Stdout, os.Args[1:]); err != nil {
+	if err := run(ctx, os.Stdin, os.Stdout, os.Args[1:], provider.Keyring{}); err != nil {
 		fmt.Fprintf(os.Stderr, "secoperator: %v\n", err)
 		os.Exit(1)
 	}
 }
 
+// startMonitor runs the supervision loop. Tests replace it.
+var startMonitor = harness.Run
+
 // run executes the harness CLI. It is split from main so behavior can be tested
 // without exiting the process.
-func run(ctx context.Context, w io.Writer, args []string) error {
+func run(ctx context.Context, in io.Reader, w io.Writer, args []string, store provider.Store) error {
 	if len(args) == 0 {
 		fmt.Fprintln(w, "secoperator: cybersecurity monitoring harness for AI agents")
 		return nil
@@ -43,7 +47,7 @@ func run(ctx context.Context, w io.Writer, args []string) error {
 	case "help":
 		return runHelp(w, rest)
 	case "monitor":
-		return runMonitor(ctx, w, rest)
+		return runMonitor(ctx, in, w, rest, store)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -65,11 +69,14 @@ func runHelp(w io.Writer, args []string) error {
 	return nil
 }
 
-func runMonitor(ctx context.Context, w io.Writer, args []string) error {
+func runMonitor(ctx context.Context, in io.Reader, w io.Writer, args []string, store provider.Store) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unexpected argument %q", args[0])
 	}
-	return harness.Run(ctx, w)
+	if _, err := provider.Ensure(ctx, in, w, store); err != nil {
+		return err
+	}
+	return startMonitor(ctx, w)
 }
 
 // commands follows cli.Verbs. cmd/secoperator-debug keeps the same names, in
@@ -85,6 +92,6 @@ var commands = []cli.Command{
 		Name:        "monitor",
 		Usage:       "monitor",
 		Summary:     "Run the monitoring loop until interrupted",
-		Description: "Run the primary monitoring loop. The loop supervises one agent session until the process receives an interrupt or termination signal.",
+		Description: "Run the primary monitoring loop. The first run asks for a model provider and API key and stores the key in the OS keychain. The loop supervises one agent session until the process receives an interrupt or termination signal.",
 	},
 }

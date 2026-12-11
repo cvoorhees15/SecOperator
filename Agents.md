@@ -24,12 +24,13 @@ Agents.md                project rules for agents working in this repo
 .grok/skills/            project skills (commit, review-local)
 ```
 
-With no arguments the secoperator binary identifies itself. `help` describes its commands. `monitor` runs the supervision loop in `internal/harness` until the process is interrupted. `cmd/secoperator-debug` is a separate command with the same catalog setup: a `[]cli.Command` in `cli.Verbs` order, overview text from `cli.WriteUsage`, and one help entry from `cli.WriteCommandHelp`. When a verb is added to the regular command, add it to `cli.Verbs` and handle it in both `cmd/secoperator` and `cmd/secoperator-debug`. Collectors, policy, and the audit log are not implemented yet. Put them in the packages below when you add them. Do not invent a second layout.
+With no arguments the secoperator binary identifies itself. `help` describes its commands. `monitor` runs the supervision loop in `internal/harness` until the process is interrupted. On that command, if the OS keychain has no `secoperator` / `model-provider` record, prompt for OpenAI, Anthropic, or SpaceXAI and then for an API key. Store the record in the keychain. Do not prompt when the record already exists, and do not log the API key. `cmd/secoperator-debug` is a separate command with the same catalog setup: a `[]cli.Command` in `cli.Verbs` order, overview text from `cli.WriteUsage`, and one help entry from `cli.WriteCommandHelp`. It uses the same keychain record. When a verb is added to the regular command, add it to `cli.Verbs` and handle it in both `cmd/secoperator` and `cmd/secoperator-debug`. Collectors, policy, and the audit log are not implemented yet. Put them in the packages below when you add them. Do not invent a second layout.
 
 ```
 cmd/secoperator/         command wiring only; keep policy and I/O out of main
 cmd/secoperator-debug/   developer command; same verbs, developer behavior
 internal/cli/            verb list and usage writing shared by both CLIs
+internal/provider/       model provider prompt and OS keychain record
 internal/harness/        run one agent session under supervision
 internal/observe/        collect process, filesystem, network, and tool events
 internal/policy/         evaluate events into allow, deny, or alert
