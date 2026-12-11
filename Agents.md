@@ -31,7 +31,7 @@ cmd/secoperator/         command wiring only; keep policy and I/O out of main
 cmd/secoperator-debug/   developer command; same verbs, developer behavior
 internal/cli/            verb list and usage writing shared by both CLIs
 internal/provider/       model provider prompt and OS keychain record
-internal/harness/        run one agent session under supervision
+internal/harness/        run one agent session; system-prompt.md is the agent's initial instruction
 internal/observe/        collect process, filesystem, network, and tool events
 internal/policy/         evaluate events into allow, deny, or alert
 internal/audit/          append-only audit log
