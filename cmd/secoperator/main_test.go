@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cvoorhees/secoperator/internal/cli"
+	"github.com/cvoorhees/secoperator/internal/harness"
 	"github.com/cvoorhees/secoperator/internal/provider"
 )
 
@@ -37,9 +39,9 @@ Show help for secoperator or for one command.
 	const helpMonitor = `Usage:
   secoperator monitor
 
-Run the primary monitoring loop. The first run asks for a model provider and API key and stores the key in the OS keychain. The loop supervises one agent session until the process receives an interrupt or termination signal.
+Run the primary monitoring loop. The first run asks for a model provider and API key and stores the key in the OS keychain. The saved provider receives the harness system prompt, then the loop supervises one agent session until the process receives an interrupt or termination signal.
 `
-	const monitorOut = "secoperator: monitoring started\nsecoperator: monitoring stopped\n"
+	const monitorOut = "agent ready\nsecoperator: monitoring started\nsecoperator: monitoring stopped\n"
 
 	tests := []struct {
 		name    string
@@ -81,6 +83,16 @@ Run the primary monitoring loop. The first run asks for a model provider and API
 		{name: "monitor", args: []string{"monitor"}, cancel: true, want: monitorOut},
 	}
 
+	orig := complete
+	t.Cleanup(func() { complete = orig })
+	var gotSystem string
+	var gotInfo provider.Info
+	complete = func(_ context.Context, info provider.Info, system string) (string, error) {
+		gotInfo = info
+		gotSystem = system
+		return "agent ready", nil
+	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -108,16 +120,39 @@ Run the primary monitoring loop. The first run asks for a model provider and API
 			if got != tt.want {
 				t.Fatalf("run() output = %q, want %q", got, tt.want)
 			}
+			if tt.name == "monitor" {
+				if gotSystem != harness.Prompt() {
+					t.Fatal("monitor did not send the harness system prompt")
+				}
+				if gotInfo.Provider != provider.OpenAI || gotInfo.APIKey != "stored-key" {
+					t.Fatalf("sent provider %s", gotInfo.Provider)
+				}
+				if strings.Contains(got, "stored-key") {
+					t.Fatal("output contains the API key")
+				}
+			}
 		})
 	}
 }
 
 func TestMonitorPromptsAndStoresKey(t *testing.T) {
-	orig := startMonitor
-	t.Cleanup(func() { startMonitor = orig })
+	origMonitor := startMonitor
+	origComplete := complete
+	t.Cleanup(func() {
+		startMonitor = origMonitor
+		complete = origComplete
+	})
 	startMonitor = func(context.Context, io.Writer) error { return nil }
-
 	const apiKey = "sk-test-secret"
+	complete = func(_ context.Context, info provider.Info, system string) (string, error) {
+		if system != harness.Prompt() {
+			t.Errorf("system prompt was not sent")
+		}
+		if info.APIKey != apiKey {
+			t.Errorf("model call did not receive the stored API key")
+		}
+		return "agent ready", nil
+	}
 	store := &provider.Memory{}
 	var buf bytes.Buffer
 	err := run(context.Background(), strings.NewReader("1\n"+apiKey+"\n"), &buf, []string{"monitor"}, store)
@@ -144,6 +179,38 @@ func TestMonitorPromptsAndStoresKey(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "Choose a provider") {
 		t.Fatalf("prompted again: %q", buf.String())
+	}
+}
+
+func TestMonitorDoesNotStartWhenModelCallFails(t *testing.T) {
+	origMonitor := startMonitor
+	origComplete := complete
+	t.Cleanup(func() {
+		startMonitor = origMonitor
+		complete = origComplete
+	})
+	started := false
+	startMonitor = func(context.Context, io.Writer) error {
+		started = true
+		return nil
+	}
+	complete = func(context.Context, provider.Info, string) (string, error) {
+		return "", errors.New("model unavailable")
+	}
+	store := &provider.Memory{}
+	if err := store.Save(provider.Info{Provider: provider.OpenAI, APIKey: "stored-key"}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	err := run(context.Background(), strings.NewReader(""), &buf, []string{"monitor"}, store)
+	if err == nil || err.Error() != "send system prompt: model unavailable" {
+		t.Fatalf("run() error = %v", err)
+	}
+	if started {
+		t.Fatal("monitoring loop started after the model call failed")
+	}
+	if strings.Contains(buf.String(), "stored-key") || strings.Contains(err.Error(), "stored-key") {
+		t.Fatal("failure exposed the API key")
 	}
 }
 

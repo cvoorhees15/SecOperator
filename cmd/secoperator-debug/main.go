@@ -12,6 +12,7 @@ import (
 
 	"github.com/cvoorhees/secoperator/internal/cli"
 	"github.com/cvoorhees/secoperator/internal/harness"
+	"github.com/cvoorhees/secoperator/internal/model"
 	"github.com/cvoorhees/secoperator/internal/provider"
 )
 
@@ -31,6 +32,10 @@ func main() {
 
 // startMonitor runs the supervision loop. Tests replace it.
 var startMonitor = harness.Run
+
+// complete sends the harness system prompt to the saved model provider.
+// Tests replace it so a run does not call the network.
+var complete = model.Client{}.Send
 
 // run executes the developer CLI. It is split from main so behavior can be tested
 // without exiting the process.
@@ -74,10 +79,20 @@ func runMonitor(ctx context.Context, in io.Reader, w io.Writer, args []string, s
 	if len(args) > 0 {
 		return fmt.Errorf("unexpected argument %q", args[0])
 	}
-	if _, err := provider.Ensure(ctx, in, w, store); err != nil {
+	info, err := provider.Ensure(ctx, in, w, store)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintln(w, "secoperator-debug: developer session")
+	if _, err := fmt.Fprintln(w, "secoperator-debug: developer session"); err != nil {
+		return fmt.Errorf("write developer session: %w", err)
+	}
+	reply, err := complete(ctx, info, harness.Prompt())
+	if err != nil {
+		return fmt.Errorf("send system prompt: %w", err)
+	}
+	if _, err := fmt.Fprintln(w, reply); err != nil {
+		return fmt.Errorf("write model reply: %w", err)
+	}
 	return startMonitor(ctx, w)
 }
 
@@ -94,6 +109,6 @@ var commands = []cli.Command{
 		Name:        "monitor",
 		Usage:       "monitor",
 		Summary:     "Run the monitoring loop until interrupted",
-		Description: "Run the monitoring loop in a developer session. The first run asks for a model provider and API key and stores the key in the OS keychain. The loop runs until the process receives an interrupt or termination signal.",
+		Description: "Run the monitoring loop in a developer session. The first run asks for a model provider and API key and stores the key in the OS keychain. The saved provider receives the harness system prompt, then the loop runs until the process receives an interrupt or termination signal.",
 	},
 }

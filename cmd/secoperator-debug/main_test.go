@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cvoorhees/secoperator/internal/cli"
+	"github.com/cvoorhees/secoperator/internal/harness"
 	"github.com/cvoorhees/secoperator/internal/provider"
 )
 
@@ -19,11 +21,23 @@ func TestCommandsFollowSharedVerbs(t *testing.T) {
 }
 
 func TestMonitorPromptsAndStoresKey(t *testing.T) {
-	orig := startMonitor
-	t.Cleanup(func() { startMonitor = orig })
+	origMonitor := startMonitor
+	origComplete := complete
+	t.Cleanup(func() {
+		startMonitor = origMonitor
+		complete = origComplete
+	})
 	startMonitor = func(context.Context, io.Writer) error { return nil }
-
 	const apiKey = "sk-test-secret"
+	complete = func(_ context.Context, info provider.Info, system string) (string, error) {
+		if system != harness.Prompt() {
+			t.Errorf("system prompt was not sent")
+		}
+		if info.Provider != provider.SpaceXAI || info.APIKey != apiKey {
+			t.Errorf("model call provider = %s", info.Provider)
+		}
+		return "agent ready", nil
+	}
 	store := &provider.Memory{}
 	var buf bytes.Buffer
 	err := run(context.Background(), strings.NewReader("3\n"+apiKey+"\n"), &buf, []string{"monitor"}, store)
@@ -48,6 +62,38 @@ func TestMonitorPromptsAndStoresKey(t *testing.T) {
 	}
 }
 
+func TestMonitorDoesNotStartWhenModelCallFails(t *testing.T) {
+	origMonitor := startMonitor
+	origComplete := complete
+	t.Cleanup(func() {
+		startMonitor = origMonitor
+		complete = origComplete
+	})
+	started := false
+	startMonitor = func(context.Context, io.Writer) error {
+		started = true
+		return nil
+	}
+	complete = func(context.Context, provider.Info, string) (string, error) {
+		return "", errors.New("model unavailable")
+	}
+	store := &provider.Memory{}
+	if err := store.Save(provider.Info{Provider: provider.SpaceXAI, APIKey: "stored-key"}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	err := run(context.Background(), strings.NewReader(""), &buf, []string{"monitor"}, store)
+	if err == nil || err.Error() != "send system prompt: model unavailable" {
+		t.Fatalf("run() error = %v", err)
+	}
+	if started {
+		t.Fatal("monitoring loop started after the model call failed")
+	}
+	if strings.Contains(buf.String(), "stored-key") || strings.Contains(err.Error(), "stored-key") {
+		t.Fatal("failure exposed the API key")
+	}
+}
+
 func TestRun(t *testing.T) {
 	const usage = `secoperator-debug is the developer entry for the monitoring harness.
 
@@ -67,9 +113,9 @@ Show help for secoperator-debug or for one command.
 	const helpMonitor = `Usage:
   secoperator-debug monitor
 
-Run the monitoring loop in a developer session. The first run asks for a model provider and API key and stores the key in the OS keychain. The loop runs until the process receives an interrupt or termination signal.
+Run the monitoring loop in a developer session. The first run asks for a model provider and API key and stores the key in the OS keychain. The saved provider receives the harness system prompt, then the loop runs until the process receives an interrupt or termination signal.
 `
-	const monitorOut = "secoperator-debug: developer session\nsecoperator: monitoring started\nsecoperator: monitoring stopped\n"
+	const monitorOut = "secoperator-debug: developer session\nagent ready\nsecoperator: monitoring started\nsecoperator: monitoring stopped\n"
 
 	tests := []struct {
 		name    string
@@ -105,6 +151,17 @@ Run the monitoring loop in a developer session. The first run asks for a model p
 			wantErr: `unexpected argument "now"`,
 		},
 		{name: "monitor", args: []string{"monitor"}, cancel: true, want: monitorOut},
+	}
+
+	orig := complete
+	t.Cleanup(func() { complete = orig })
+	var gotSystem string
+	complete = func(_ context.Context, info provider.Info, system string) (string, error) {
+		gotSystem = system
+		if strings.Contains(system, info.APIKey) {
+			t.Errorf("system prompt contains the API key")
+		}
+		return "agent ready", nil
 	}
 
 	for _, tt := range tests {
@@ -143,6 +200,9 @@ Run the monitoring loop in a developer session. The first run asks for a model p
 			}
 			if buf.String() != tt.want {
 				t.Fatalf("run() output = %q, want %q", buf.String(), tt.want)
+			}
+			if tt.name == "monitor" && gotSystem != harness.Prompt() {
+				t.Fatal("monitor did not send the harness system prompt")
 			}
 		})
 	}
