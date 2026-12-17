@@ -20,6 +20,7 @@ Agent output, tool arguments, file paths, hostnames, and shell commands are untr
 ```
 cmd/secoperator/         CLI entrypoint
 cmd/secoperator-debug/   developer CLI; same command catalog as secoperator
+deploy/cuckoo/           Cuckoo 2.0.7 API image; listens on 8090 and does not include an analysis guest
 Agents.md                project rules for agents working in this repo
 .grok/skills/            project skills (commit, review-local)
 ```
@@ -55,7 +56,10 @@ go run ./cmd/secoperator help
 go run ./cmd/secoperator monitor
 go run ./cmd/secoperator-debug help
 go run ./cmd/secoperator-debug monitor
+docker compose -f deploy/cuckoo/compose.yaml up --build
 ```
+
+`docker compose` publishes the Cuckoo API on `127.0.0.1:8090` and stores its working directory in the `cuckoo-cwd` volume. The container has no analysis guest. `CUCKOO_API_TOKEN` in that file must match the Cuckoo token in the OS keychain. An empty token matches an empty keychain token.
 
 `go build` with no arguments compiles only the package in the current directory. The `main` packages are `./cmd/secoperator` and `./cmd/secoperator-debug`, so pass one of those paths. Run `go test -race ./...` when a change shares memory across goroutines or starts a goroutine. Do not commit `bin/` or other build output.
 

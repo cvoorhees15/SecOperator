@@ -1,0 +1,37 @@
+# Cuckoo 2.0.7 REST API for a SecOperator process on this machine.
+# The API is published on localhost only. This file does not add an analysis guest.
+name: secoperator
+
+services:
+  cuckoo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cuckoo:2.0.7
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      # Leave this empty when the SecOperator keychain token is empty.
+      # Set both to the same value when the API requires a bearer token.
+      CUCKOO_API_TOKEN: ""
+      CUCKOO_CWD: /var/lib/cuckoo/cwd
+    volumes:
+      - cuckoo-cwd:/var/lib/cuckoo
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib2; urllib2.urlopen("http://127.0.0.1:8090/cuckoo/status").read()
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  cuckoo-cwd:
