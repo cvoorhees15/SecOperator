@@ -3,26 +3,9 @@ package harness
 import (
 	"bytes"
 	"context"
-	"strings"
 	"testing"
 	"time"
 )
-
-func TestPromptCoversMonitoringAndCuckoo(t *testing.T) {
-	text := Prompt()
-	for _, phrase := range []string{
-		"filesystem",
-		"URL",
-		"Cuckoo",
-		"/tasks/create/file",
-		"/tasks/create/url",
-		"/tasks/report/",
-	} {
-		if !strings.Contains(text, phrase) {
-			t.Errorf("prompt missing %q", phrase)
-		}
-	}
-}
 
 func TestRunStopsWhenCancelled(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())

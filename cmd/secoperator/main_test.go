@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cvoorhees/secoperator/internal/audit"
 	"github.com/cvoorhees/secoperator/internal/cli"
+	"github.com/cvoorhees/secoperator/internal/cuckoo"
 	"github.com/cvoorhees/secoperator/internal/harness"
+	"github.com/cvoorhees/secoperator/internal/model"
 	"github.com/cvoorhees/secoperator/internal/provider"
 )
 
@@ -39,7 +43,7 @@ Show help for secoperator or for one command.
 	const helpMonitor = `Usage:
   secoperator monitor
 
-Run the primary monitoring loop. The first run asks for a model provider and API key and stores the key in the OS keychain. The saved provider receives the harness system prompt, then the loop supervises one agent session until the process receives an interrupt or termination signal.
+Run the primary monitoring loop. The first run asks for a model provider and API key, then for the Cuckoo Sandbox base URL and API token, and stores both in the OS keychain. The saved model receives the harness system prompt and can submit session files and URLs to Cuckoo through harness tools. The loop supervises one agent session until the process receives an interrupt or termination signal.
 `
 	const monitorOut = "agent ready\nsecoperator: monitoring started\nsecoperator: monitoring stopped\n"
 
@@ -84,13 +88,23 @@ Run the primary monitoring loop. The first run asks for a model provider and API
 	}
 
 	orig := complete
-	t.Cleanup(func() { complete = orig })
+	origAudit := openAudit
+	t.Cleanup(func() {
+		complete = orig
+		openAudit = origAudit
+	})
+	dir := t.TempDir()
+	openAudit = func() (*audit.Log, error) {
+		return audit.Open(filepath.Join(dir, "audit.jsonl"))
+	}
 	var gotSystem string
 	var gotInfo provider.Info
-	complete = func(_ context.Context, info provider.Info, system string) (string, error) {
+	complete = func(_ context.Context, info provider.Info, messages []model.Message, _ []model.Tool) (model.Reply, error) {
 		gotInfo = info
-		gotSystem = system
-		return "agent ready", nil
+		if len(messages) > 0 {
+			gotSystem = messages[0].Text
+		}
+		return model.Reply{Text: "agent ready"}, nil
 	}
 
 	for _, tt := range tests {
@@ -102,12 +116,16 @@ Run the primary monitoring loop. The first run asks for a model provider and API
 				stop()
 			}
 			store := &provider.Memory{}
+			sandbox := &cuckoo.Memory{}
 			if tt.name == "monitor" {
 				if err := store.Save(provider.Info{Provider: provider.OpenAI, APIKey: "stored-key"}); err != nil {
 					t.Fatal(err)
 				}
+				if err := sandbox.Save(cuckoo.Info{BaseURL: "http://127.0.0.1:8090", Token: "cuckoo-token"}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			got, err := runForTest(t, ctx, tt.args, store)
+			got, err := runForTest(t, ctx, tt.args, store, sandbox)
 			if tt.wantErr != "" {
 				if err == nil || err.Error() != tt.wantErr {
 					t.Fatalf("run() error = %v, want %q", err, tt.wantErr)
@@ -121,14 +139,17 @@ Run the primary monitoring loop. The first run asks for a model provider and API
 				t.Fatalf("run() output = %q, want %q", got, tt.want)
 			}
 			if tt.name == "monitor" {
-				if gotSystem != harness.Prompt() {
+				if !strings.Contains(gotSystem, harness.Prompt()) {
 					t.Fatal("monitor did not send the harness system prompt")
+				}
+				if strings.Contains(gotSystem, "stored-key") || strings.Contains(gotSystem, "cuckoo-token") {
+					t.Fatal("system prompt contains a secret")
 				}
 				if gotInfo.Provider != provider.OpenAI || gotInfo.APIKey != "stored-key" {
 					t.Fatalf("sent provider %s", gotInfo.Provider)
 				}
-				if strings.Contains(got, "stored-key") {
-					t.Fatal("output contains the API key")
+				if strings.Contains(got, "stored-key") || strings.Contains(got, "cuckoo-token") {
+					t.Fatal("output contains a secret")
 				}
 			}
 		})
@@ -142,25 +163,19 @@ func TestMonitorPromptsAndStoresKey(t *testing.T) {
 		startMonitor = origMonitor
 		complete = origComplete
 	})
-	startMonitor = func(context.Context, io.Writer) error { return nil }
+	startMonitor = func(context.Context, io.Writer, harness.Session) error { return nil }
 	const apiKey = "sk-test-secret"
-	complete = func(_ context.Context, info provider.Info, system string) (string, error) {
-		if system != harness.Prompt() {
-			t.Errorf("system prompt was not sent")
-		}
-		if info.APIKey != apiKey {
-			t.Errorf("model call did not receive the stored API key")
-		}
-		return "agent ready", nil
-	}
+	const cuckooToken = "cuckoo-token"
 	store := &provider.Memory{}
+	sandbox := &cuckoo.Memory{}
 	var buf bytes.Buffer
-	err := run(context.Background(), strings.NewReader("1\n"+apiKey+"\n"), &buf, []string{"monitor"}, store)
+	input := "1\n" + apiKey + "\nhttp://127.0.0.1:8090\n" + cuckooToken + "\n"
+	err := run(context.Background(), strings.NewReader(input), &buf, []string{"monitor"}, store, sandbox)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), apiKey) {
-		t.Fatal("output contains the API key")
+	if strings.Contains(buf.String(), apiKey) || strings.Contains(buf.String(), cuckooToken) {
+		t.Fatal("output contains a secret")
 	}
 	if !strings.Contains(buf.String(), "API key for OpenAI:") {
 		t.Fatalf("output = %q", buf.String())
@@ -172,54 +187,60 @@ func TestMonitorPromptsAndStoresKey(t *testing.T) {
 	if got.Provider != provider.OpenAI || got.APIKey != apiKey {
 		t.Fatalf("stored provider %s", got.Provider)
 	}
+	saved, ok, err := sandbox.Load()
+	if err != nil || !ok || saved.Token != cuckooToken || saved.BaseURL != "http://127.0.0.1:8090" {
+		t.Fatalf("stored cuckoo %+v ok=%v err=%v", saved, ok, err)
+	}
 
 	buf.Reset()
-	if err := run(context.Background(), strings.NewReader(""), &buf, []string{"monitor"}, store); err != nil {
+	if err := run(context.Background(), strings.NewReader(""), &buf, []string{"monitor"}, store, sandbox); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), "Choose a provider") {
+	if strings.Contains(buf.String(), "Choose a provider") || strings.Contains(buf.String(), "Base URL:") {
 		t.Fatalf("prompted again: %q", buf.String())
 	}
 }
 
 func TestMonitorDoesNotStartWhenModelCallFails(t *testing.T) {
-	origMonitor := startMonitor
 	origComplete := complete
+	origAudit := openAudit
 	t.Cleanup(func() {
-		startMonitor = origMonitor
 		complete = origComplete
+		openAudit = origAudit
 	})
-	started := false
-	startMonitor = func(context.Context, io.Writer) error {
-		started = true
-		return nil
+	openAudit = func() (*audit.Log, error) {
+		return audit.Open(filepath.Join(t.TempDir(), "audit.jsonl"))
 	}
-	complete = func(context.Context, provider.Info, string) (string, error) {
-		return "", errors.New("model unavailable")
+	complete = func(context.Context, provider.Info, []model.Message, []model.Tool) (model.Reply, error) {
+		return model.Reply{}, errors.New("model unavailable")
 	}
 	store := &provider.Memory{}
 	if err := store.Save(provider.Info{Provider: provider.OpenAI, APIKey: "stored-key"}); err != nil {
 		t.Fatal(err)
 	}
+	sandbox := &cuckoo.Memory{}
+	if err := sandbox.Save(cuckoo.Info{BaseURL: "http://127.0.0.1:8090", Token: "cuckoo-token"}); err != nil {
+		t.Fatal(err)
+	}
 	var buf bytes.Buffer
-	err := run(context.Background(), strings.NewReader(""), &buf, []string{"monitor"}, store)
+	err := run(context.Background(), strings.NewReader(""), &buf, []string{"monitor"}, store, sandbox)
 	if err == nil || err.Error() != "send system prompt: model unavailable" {
 		t.Fatalf("run() error = %v", err)
 	}
-	if started {
+	if strings.Contains(buf.String(), "monitoring started") {
 		t.Fatal("monitoring loop started after the model call failed")
 	}
-	if strings.Contains(buf.String(), "stored-key") || strings.Contains(err.Error(), "stored-key") {
-		t.Fatal("failure exposed the API key")
+	if strings.Contains(buf.String(), "stored-key") || strings.Contains(err.Error(), "stored-key") || strings.Contains(err.Error(), "cuckoo-token") {
+		t.Fatal("failure exposed a secret")
 	}
 }
 
-func runForTest(t *testing.T, ctx context.Context, args []string, store provider.Store) (string, error) {
+func runForTest(t *testing.T, ctx context.Context, args []string, store provider.Store, sandbox cuckoo.Store) (string, error) {
 	t.Helper()
 	var buf bytes.Buffer
 	errc := make(chan error, 1)
 	go func() {
-		errc <- run(ctx, strings.NewReader(""), &buf, args, store)
+		errc <- run(ctx, strings.NewReader(""), &buf, args, store, sandbox)
 	}()
 	select {
 	case err := <-errc:

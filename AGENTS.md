@@ -24,18 +24,19 @@ Agents.md                project rules for agents working in this repo
 .grok/skills/            project skills (commit, review-local)
 ```
 
-With no arguments the secoperator binary identifies itself. `help` describes its commands. `monitor` runs the supervision loop in `internal/harness` until the process is interrupted. On that command, if the OS keychain has no `secoperator` / `model-provider` record, prompt for OpenAI, Anthropic, or SpaceXAI and then for an API key. Store the record in the keychain. Do not prompt when the record already exists, and do not log the API key. Then send the harness system prompt to that provider's API, print the reply, and start the loop only after the call succeeds. `cmd/secoperator-debug` is a separate command with the same catalog setup: a `[]cli.Command` in `cli.Verbs` order, overview text from `cli.WriteUsage`, and one help entry from `cli.WriteCommandHelp`. It uses the same keychain record and the same model call. When a verb is added to the regular command, add it to `cli.Verbs` and handle it in both `cmd/secoperator` and `cmd/secoperator-debug`. Collectors, policy, and the audit log are not implemented yet. Put them in the packages below when you add them. Do not invent a second layout.
+With no arguments the secoperator binary identifies itself. `help` describes its commands. `monitor` runs the supervision loop in `internal/harness` until the process is interrupted. On that command, if the OS keychain has no `secoperator` / `model-provider` record, prompt for OpenAI, Anthropic, or SpaceXAI and then for an API key. Store the record in the keychain. Do not prompt when the record already exists, and do not log the API key. If the keychain has no `secoperator` / `cuckoo` record, prompt for the Cuckoo Sandbox base URL and API token and store that record separately. Send the harness system prompt to the saved model. The model asks for `cuckoo_submit_file`, `cuckoo_submit_url`, and `cuckoo_report`; the harness calls the Cuckoo 2.0.7 API and returns the result. The Cuckoo address and token stay out of the prompt. Start the loop only after the first model call succeeds. Record each tool decision in the user config directory at `secoperator/audit.jsonl` before the call runs. `cmd/secoperator-debug` is a separate command with the same catalog setup: a `[]cli.Command` in `cli.Verbs` order, overview text from `cli.WriteUsage`, and one help entry from `cli.WriteCommandHelp`. It uses the same keychain records and the same model and Cuckoo calls. When a verb is added to the regular command, add it to `cli.Verbs` and handle it in both `cmd/secoperator` and `cmd/secoperator-debug`. Filesystem and network collectors are not implemented yet. Put them in `internal/observe` when you add them. Do not invent a second layout.
 
 ```
 cmd/secoperator/         command wiring only; keep policy and I/O out of main
 cmd/secoperator-debug/   developer command; same verbs, developer behavior
 internal/cli/            verb list and usage writing shared by both CLIs
 internal/provider/       model provider prompt and OS keychain record
+internal/cuckoo/         Cuckoo Sandbox 2.0.7 client and its keychain record
 internal/model/          send the harness prompt to OpenAI, Anthropic, or SpaceXAI
 internal/harness/        run one agent session; system-prompt.md is the agent's initial instruction
+internal/policy/         allow only the three Cuckoo tools; every other tool is denied
+internal/audit/          append-only audit log of tool decisions
 internal/observe/        collect process, filesystem, network, and tool events
-internal/policy/         evaluate events into allow, deny, or alert
-internal/audit/          append-only audit log
 ```
 
 `internal` packages stay unimportable outside this module. Export a small API from each package. The command in `cmd/secoperator` wires them together.

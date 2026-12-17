@@ -7,9 +7,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
+	"github.com/cvoorhees/secoperator/internal/audit"
 	"github.com/cvoorhees/secoperator/internal/cli"
+	"github.com/cvoorhees/secoperator/internal/cuckoo"
 	"github.com/cvoorhees/secoperator/internal/harness"
 	"github.com/cvoorhees/secoperator/internal/model"
 	"github.com/cvoorhees/secoperator/internal/provider"
@@ -23,22 +26,41 @@ const (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Stdin, os.Stdout, os.Args[1:], provider.Keyring{}); err != nil {
+	if err := run(ctx, os.Stdin, os.Stdout, os.Args[1:], provider.Keyring{}, cuckoo.Keyring{}); err != nil {
 		fmt.Fprintf(os.Stderr, "secoperator: %v\n", err)
 		os.Exit(1)
 	}
 }
 
 // startMonitor runs the supervision loop. Tests replace it.
-var startMonitor = harness.Run
+var startMonitor = func(ctx context.Context, w io.Writer, sess harness.Session) error {
+	if sess.Record == nil {
+		rec, err := openAudit()
+		if err != nil {
+			return err
+		}
+		defer rec.Close()
+		sess.Record = rec
+	}
+	return harness.RunSession(ctx, w, sess)
+}
 
-// complete sends the harness system prompt to the saved model provider.
+// openAudit opens the append-only decision log. Tests replace it.
+var openAudit = func() (*audit.Log, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return nil, fmt.Errorf("locate audit log: %w", err)
+	}
+	return audit.Open(filepath.Join(dir, "secoperator", "audit.jsonl"))
+}
+
+// complete sends the transcript to the saved model provider.
 // Tests replace it so a run does not call the network.
-var complete = model.Client{}.Send
+var complete = model.Client{}.Complete
 
 // run executes the harness CLI. It is split from main so behavior can be tested
 // without exiting the process.
-func run(ctx context.Context, in io.Reader, w io.Writer, args []string, store provider.Store) error {
+func run(ctx context.Context, in io.Reader, w io.Writer, args []string, models provider.Store, sandbox cuckoo.Store) error {
 	if len(args) == 0 {
 		fmt.Fprintln(w, "secoperator: cybersecurity monitoring harness for AI agents")
 		return nil
@@ -52,7 +74,7 @@ func run(ctx context.Context, in io.Reader, w io.Writer, args []string, store pr
 	case "help":
 		return runHelp(w, rest)
 	case "monitor":
-		return runMonitor(ctx, in, w, rest, store)
+		return runMonitor(ctx, in, w, rest, models, sandbox)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -74,22 +96,29 @@ func runHelp(w io.Writer, args []string) error {
 	return nil
 }
 
-func runMonitor(ctx context.Context, in io.Reader, w io.Writer, args []string, store provider.Store) error {
+func runMonitor(ctx context.Context, in io.Reader, w io.Writer, args []string, models provider.Store, sandbox cuckoo.Store) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unexpected argument %q", args[0])
 	}
-	info, err := provider.Ensure(ctx, in, w, store)
+	info, err := provider.Ensure(ctx, in, w, models)
 	if err != nil {
 		return err
 	}
-	reply, err := complete(ctx, info, harness.Prompt())
+	cuckooInfo, err := cuckoo.Ensure(ctx, in, w, sandbox)
 	if err != nil {
-		return fmt.Errorf("send system prompt: %w", err)
+		return err
 	}
-	if _, err := fmt.Fprintln(w, reply); err != nil {
-		return fmt.Errorf("write model reply: %w", err)
+	root, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("session root: %w", err)
 	}
-	return startMonitor(ctx, w)
+	return startMonitor(ctx, w, harness.Session{
+		Root:     root,
+		Model:    info,
+		Cuckoo:   cuckooInfo,
+		Complete: complete,
+		Sandbox:  cuckoo.Client{},
+	})
 }
 
 // commands follows cli.Verbs. cmd/secoperator-debug keeps the same names, in
@@ -105,6 +134,6 @@ var commands = []cli.Command{
 		Name:        "monitor",
 		Usage:       "monitor",
 		Summary:     "Run the monitoring loop until interrupted",
-		Description: "Run the primary monitoring loop. The first run asks for a model provider and API key and stores the key in the OS keychain. The saved provider receives the harness system prompt, then the loop supervises one agent session until the process receives an interrupt or termination signal.",
+		Description: "Run the primary monitoring loop. The first run asks for a model provider and API key, then for the Cuckoo Sandbox base URL and API token, and stores both in the OS keychain. The saved model receives the harness system prompt and can submit session files and URLs to Cuckoo through harness tools. The loop supervises one agent session until the process receives an interrupt or termination signal.",
 	},
 }

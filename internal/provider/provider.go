@@ -2,7 +2,7 @@
 package provider
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,13 +85,12 @@ func prompt(ctx context.Context, in io.Reader, w io.Writer) (Info, error) {
 	if _, err := fmt.Fprint(w, menu); err != nil {
 		return Info{}, fmt.Errorf("write prompt: %w", err)
 	}
-	br := bufio.NewReader(in)
 	var name Name
 	for {
 		if _, err := fmt.Fprint(w, "Choose a provider: "); err != nil {
 			return Info{}, fmt.Errorf("write prompt: %w", err)
 		}
-		line, err := readLine(ctx, br)
+		line, err := readLine(ctx, in)
 		if err != nil {
 			return Info{}, err
 		}
@@ -108,7 +107,7 @@ func prompt(ctx context.Context, in io.Reader, w io.Writer) (Info, error) {
 		if _, err := fmt.Fprintf(w, "API key for %s: ", name.Label()); err != nil {
 			return Info{}, fmt.Errorf("write prompt: %w", err)
 		}
-		key, err := readSecret(ctx, br, in, w)
+		key, err := readSecret(ctx, in, w)
 		if err != nil {
 			return Info{}, err
 		}
@@ -140,17 +139,14 @@ func parseChoice(s string) (Name, bool) {
 	}
 }
 
-func readLine(ctx context.Context, br *bufio.Reader) (string, error) {
+func readLine(ctx context.Context, in io.Reader) (string, error) {
 	type result struct {
 		line string
 		err  error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		line, err := br.ReadString('\n')
-		if len(line) > 0 && errors.Is(err, io.EOF) {
-			err = nil
-		}
+		line, err := readOneLine(in)
 		ch <- result{line: line, err: err}
 	}()
 	select {
@@ -164,7 +160,30 @@ func readLine(ctx context.Context, br *bufio.Reader) (string, error) {
 	}
 }
 
-func readSecret(ctx context.Context, br *bufio.Reader, in io.Reader, w io.Writer) (string, error) {
+// readOneLine reads through the next newline and no further, so a later
+// prompt can use the same reader.
+func readOneLine(in io.Reader) (string, error) {
+	var buf bytes.Buffer
+	tmp := make([]byte, 1)
+	for {
+		n, err := in.Read(tmp)
+		if n == 1 {
+			if tmp[0] == '\n' {
+				return buf.String(), nil
+			}
+			buf.WriteByte(tmp[0])
+			continue
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && buf.Len() > 0 {
+				return buf.String(), nil
+			}
+			return "", err
+		}
+	}
+}
+
+func readSecret(ctx context.Context, in io.Reader, w io.Writer) (string, error) {
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		secret, err := readPassword(ctx, int(f.Fd()))
 		if err != nil {
@@ -175,7 +194,7 @@ func readSecret(ctx context.Context, br *bufio.Reader, in io.Reader, w io.Writer
 		}
 		return strings.TrimSpace(string(secret)), nil
 	}
-	return readLine(ctx, br)
+	return readLine(ctx, in)
 }
 
 func readPassword(ctx context.Context, fd int) ([]byte, error) {
