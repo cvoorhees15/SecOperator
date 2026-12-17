@@ -20,7 +20,7 @@ import (
 
 func TestRunSessionSubmitsFileAndReportsSummary(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("sample"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("sample"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	box := &fakeSandbox{view: cuckoo.Task{ID: 4, Status: "reported"}, summary: cuckoo.Summary{
@@ -107,7 +107,10 @@ func TestRunSessionRejectsPathsAndUnknownWork(t *testing.T) {
 	if err := os.Symlink(outsideFile, filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("sample"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("sample"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	box := &fakeSandbox{id: 3}
@@ -119,9 +122,10 @@ func TestRunSessionRejectsPathsAndUnknownWork(t *testing.T) {
 		{ID: "3", Name: policy.SubmitFile, Arguments: `{"path":"link"}`},
 		{ID: "4", Name: policy.SubmitURL, Arguments: `{"url":"file:///etc/passwd"}`},
 		{ID: "5", Name: policy.SubmitURL, Arguments: `{"url":"http://user:pass@example.test/a"}`},
-		{ID: "6", Name: policy.SubmitFile, Arguments: `{"path":"a.txt"}`},
+		{ID: "6", Name: policy.SubmitFile, Arguments: `{"path":"notes.txt"}`},
 		{ID: "7", Name: policy.SubmitFile, Arguments: `{"path":"a.txt"}`},
-		{ID: "8", Name: policy.Report, Arguments: `{"task_id":99}`},
+		{ID: "8", Name: policy.SubmitFile, Arguments: `{"path":"a.txt"}`},
+		{ID: "9", Name: policy.Report, Arguments: `{"task_id":99}`},
 	}
 	n := 0
 	complete := func(context.Context, provider.Info, []model.Message, []model.Tool) (model.Reply, error) {
@@ -145,7 +149,7 @@ func TestRunSessionRejectsPathsAndUnknownWork(t *testing.T) {
 		t.Fatalf("sandbox files=%d urls=%d", box.files, box.urls)
 	}
 	out := buf.String()
-	for _, phrase := range []string{"tool is not allowed", "outside the session root", "must be http or https", "already submitted", "was not submitted"} {
+	for _, phrase := range []string{"tool is not allowed", "outside the session root", "must be http or https", "not an executable", "already submitted", "was not submitted"} {
 		if !strings.Contains(out, phrase) && !auditHas(rec.events, phrase) {
 			t.Errorf("missing denial %q\noutput: %s\nevents: %+v", phrase, out, rec.events)
 		}
@@ -156,7 +160,7 @@ func TestRunSessionRejectsPathsAndUnknownWork(t *testing.T) {
 			denies++
 		}
 	}
-	if denies < 6 {
+	if denies < 7 {
 		t.Fatalf("denies = %d, events = %+v", denies, rec.events)
 	}
 	if strings.Contains(out, "user:pass") {
@@ -190,7 +194,7 @@ func TestRunSessionToolRoundLimit(t *testing.T) {
 
 func TestRunSessionDoesNotCallCuckooWhenAuditFails(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("sample"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("sample"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	box := &fakeSandbox{}
@@ -245,12 +249,15 @@ func TestRunSessionSendsCreatedFileToModel(t *testing.T) {
 		n++
 		switch n {
 		case 1:
-			if err := os.WriteFile(filepath.Join(root, "new.bin"), []byte("abc"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("hello"), 0o644); err != nil {
+				t.Error(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "new.bin"), []byte("abc"), 0o755); err != nil {
 				t.Error(err)
 			}
 			return model.Reply{Text: "watching"}, nil
 		case 2:
-			if len(messages) == 0 || !strings.Contains(messages[len(messages)-1].Text, "created new.bin") {
+			if len(messages) == 0 || !strings.Contains(messages[len(messages)-1].Text, "created new.bin") || strings.Contains(messages[len(messages)-1].Text, "notes.txt") {
 				t.Errorf("observation = %q", messages[len(messages)-1].Text)
 			}
 			return model.Reply{ToolCalls: []model.ToolCall{{
@@ -303,7 +310,7 @@ func TestRunSessionStopsWhenWatchFails(t *testing.T) {
 
 func TestPromptDescribesToolsWithoutCuckooCredential(t *testing.T) {
 	text := Prompt()
-	for _, phrase := range []string{"filesystem", "URL", "Cuckoo", "cuckoo_submit_file", "cuckoo_submit_url", "cuckoo_report"} {
+	for _, phrase := range []string{"executable", "URL", "Cuckoo", "cuckoo_submit_file", "cuckoo_submit_url", "cuckoo_report"} {
 		if !strings.Contains(text, phrase) {
 			t.Errorf("prompt missing %q", phrase)
 		}

@@ -15,10 +15,11 @@ import (
 	"github.com/cvoorhees/secoperator/internal/audit"
 	"github.com/cvoorhees/secoperator/internal/cuckoo"
 	"github.com/cvoorhees/secoperator/internal/model"
+	"github.com/cvoorhees/secoperator/internal/observe"
 	"github.com/cvoorhees/secoperator/internal/policy"
 )
 
-const kickoff = "Begin the monitoring session. Watch the session root for new files and accessed URLs. Submit each new file and URL with the Cuckoo tools, then report the task id, status, and any Cuckoo score, families, and signatures."
+const kickoff = "Begin the monitoring session. Watch the session root for new executable files and accessed URLs. Submit each new executable file and URL with the Cuckoo tools, then report the task id, status, and any Cuckoo score, families, and signatures."
 
 func sessionPrompt(root string) string {
 	return strings.TrimRight(Prompt(), "\n") + "\n\nSession root: " + root + "\n"
@@ -28,8 +29,8 @@ func toolList() []model.Tool {
 	return []model.Tool{
 		{
 			Name:        policy.SubmitFile,
-			Description: "Submit one file from the session root to Cuckoo Sandbox. Returns the task id.",
-			Parameters:  objectSchema("path", "Path of the file inside the session root"),
+			Description: "Submit one executable file from the session root to Cuckoo Sandbox. Returns the task id.",
+			Parameters:  objectSchema("path", "Path of an executable file inside the session root"),
 		},
 		{
 			Name:        policy.SubmitURL,
@@ -114,6 +115,17 @@ func (s *runtime) submitFile(ctx context.Context, call model.ToolCall) (string, 
 	defer f.Close()
 	if _, ok := s.files[resolved]; ok {
 		return s.deny(audit.Event{Tool: call.Name, Path: resolved, Error: "that file was already submitted in this session"})
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return s.deny(audit.Event{Tool: call.Name, Path: resolved, Error: s.scrub(err.Error())})
+	}
+	hdr, err := fileHeader(f)
+	if err != nil {
+		return s.deny(audit.Event{Tool: call.Name, Path: resolved, Error: s.scrub(err.Error())})
+	}
+	if !observe.Executable(info.Mode(), hdr) {
+		return s.deny(audit.Event{Tool: call.Name, Path: resolved, Error: "file is not an executable"})
 	}
 	if err := s.write(audit.Event{Tool: call.Name, Path: resolved, Decision: string(policy.Allow)}); err != nil {
 		return "", err
@@ -272,6 +284,18 @@ func openSample(root, request string) (string, *os.File, error) {
 		return "", nil, err
 	}
 	return resolved, f, nil
+}
+
+func fileHeader(f *os.File) ([]byte, error) {
+	var buf [4]byte
+	n, err := f.Read(buf[:])
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
 }
 
 func inside(root, path string) bool {

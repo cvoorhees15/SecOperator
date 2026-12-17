@@ -4,6 +4,7 @@ package observe
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,7 @@ import (
 	"strings"
 )
 
-// Change is how a regular file changed inside the watched root.
+// Change is how an executable file changed inside the watched root.
 type Change string
 
 const (
@@ -25,7 +26,7 @@ const (
 	Renamed Change = "renamed"
 )
 
-// File is one regular-file change confined to the watch root.
+// File is one executable-file change confined to the watch root.
 // Path and From are relative to that root.
 type File struct {
 	Change Change
@@ -33,7 +34,7 @@ type File struct {
 	From   string
 }
 
-// Snapshot is the set of regular files under one root at one moment.
+// Snapshot is the set of executable files under one root at one moment.
 type Snapshot struct {
 	root  string
 	files map[string]identity
@@ -44,8 +45,10 @@ type identity struct {
 	size int64
 }
 
-// Scan records regular files under root.
+// Scan records executable files under root.
 // Symlinks are not followed. A path that escapes root after cleaning fails the scan.
+// A regular file that is not executable is left out of the snapshot, so a later
+// change that makes it executable is reported as a new file.
 func Scan(ctx context.Context, root string) (Snapshot, error) {
 	if ctx.Err() != nil {
 		return Snapshot{}, ctx.Err()
@@ -84,6 +87,13 @@ func Scan(ctx context.Context, root string) (Snapshot, error) {
 		if d.IsDir() || !info.Mode().IsRegular() {
 			return nil
 		}
+		ok, err := fileIsExecutable(ctx, path, info.Mode())
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
 		id, err := hashFile(ctx, path)
 		if err != nil {
 			return err
@@ -97,7 +107,7 @@ func Scan(ctx context.Context, root string) (Snapshot, error) {
 	return Snapshot{root: resolved, files: files}, nil
 }
 
-// Changes reports regular files created, overwritten, or renamed since s.
+// Changes reports executable files created, overwritten, or renamed since s.
 // A disappeared path is a rename only when exactly one new path has the same contents.
 func (s Snapshot) Changes(next Snapshot) ([]File, error) {
 	if s.root == "" || next.root == "" {
@@ -186,6 +196,66 @@ func relative(root, path string) (string, error) {
 		return "", fmt.Errorf("path %s is outside the session root", path)
 	}
 	return rel, nil
+}
+
+// Executable reports whether a regular file is sent for external analysis.
+// mode is the file mode. hdr is the start of the file; fewer than four bytes is valid.
+// The file qualifies when any execute bit is set, or when hdr is a script shebang
+// or a PE, ELF, or Mach-O header. The file name is ignored.
+// The fat Mach-O magic is the same value as a Java class file, so both qualify.
+func Executable(mode os.FileMode, hdr []byte) bool {
+	if !mode.IsRegular() {
+		return false
+	}
+	if mode.Perm()&0o111 != 0 {
+		return true
+	}
+	return executableHeader(hdr)
+}
+
+func fileIsExecutable(ctx context.Context, path string, mode os.FileMode) (bool, error) {
+	if !mode.IsRegular() {
+		return false, nil
+	}
+	if mode.Perm()&0o111 != 0 {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var hdr [4]byte
+	n, err := f.Read(hdr[:])
+	if err != nil && err != io.EOF {
+		return false, err
+	}
+	return Executable(mode, hdr[:n]), nil
+}
+
+func executableHeader(hdr []byte) bool {
+	if len(hdr) >= 2 && ((hdr[0] == '#' && hdr[1] == '!') || (hdr[0] == 'M' && hdr[1] == 'Z')) {
+		return true
+	}
+	if len(hdr) < 4 {
+		return false
+	}
+	if hdr[0] == 0x7f && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F' {
+		return true
+	}
+	// Mach-O 32-bit, Mach-O 64-bit, and fat Mach-O, in either byte order.
+	switch binary.BigEndian.Uint32(hdr[:4]) {
+	case 0xFEEDFACE, 0xFEEDFACF, 0xCAFEBABE, 0xCAFEBABF:
+		return true
+	}
+	switch binary.LittleEndian.Uint32(hdr[:4]) {
+	case 0xFEEDFACE, 0xFEEDFACF, 0xCAFEBABE, 0xCAFEBABF:
+		return true
+	}
+	return false
 }
 
 func hashFile(ctx context.Context, path string) (identity, error) {

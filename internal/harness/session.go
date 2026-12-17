@@ -196,7 +196,7 @@ func waitChanges(ctx context.Context, root string, prev observe.Snapshot) (obser
 
 func observation(files []observe.File) (string, error) {
 	var b strings.Builder
-	b.WriteString("Filesystem changes in the session root:\n")
+	b.WriteString("Executable file changes in the session root:\n")
 	skipped := 0
 	for _, file := range files {
 		if strings.ContainsAny(file.Path, "\r\n") || strings.ContainsAny(file.From, "\r\n") {
