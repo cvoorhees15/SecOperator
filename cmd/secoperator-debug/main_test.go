@@ -246,6 +246,9 @@ Ask again for the model provider, API key, Cuckoo Sandbox base URL, and API toke
 		return audit.Open(filepath.Join(dir, "audit.jsonl"))
 	}
 	var gotSystem string
+	// The session root is scanned before the model is called. Cancel after that
+	// reply so the scan sees a live context and the idle wait shuts down.
+	var stop context.CancelFunc
 	complete = func(_ context.Context, info provider.Info, messages []model.Message, _ []model.Tool) (model.Reply, error) {
 		if len(messages) > 0 {
 			gotSystem = messages[0].Text
@@ -253,16 +256,21 @@ Ask again for the model provider, API key, Cuckoo Sandbox base URL, and API toke
 		if strings.Contains(gotSystem, info.APIKey) {
 			t.Errorf("system prompt contains the API key")
 		}
+		if stop != nil {
+			stop()
+		}
 		return model.Reply{Text: "agent ready"}, nil
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
+			stop = nil
 			if tt.cancel {
-				var stop context.CancelFunc
-				ctx, stop = context.WithCancel(ctx)
-				stop()
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				stop = cancel
+				t.Cleanup(cancel)
 			}
 			store := &provider.Memory{}
 			sandbox := &cuckoo.Memory{}

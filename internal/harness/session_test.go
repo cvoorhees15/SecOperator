@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cvoorhees/secoperator/internal/audit"
 	"github.com/cvoorhees/secoperator/internal/cuckoo"
@@ -228,6 +229,75 @@ func TestRunSessionStopsBeforeLoopWhenModelCallFails(t *testing.T) {
 	}
 	if box.files != 0 {
 		t.Fatal("cuckoo was called")
+	}
+}
+
+func TestRunSessionSendsCreatedFileToModel(t *testing.T) {
+	root := t.TempDir()
+	orig := pollInterval
+	pollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { pollInterval = orig })
+
+	box := &fakeSandbox{}
+	ctx, cancel := context.WithCancel(context.Background())
+	n := 0
+	complete := func(_ context.Context, _ provider.Info, messages []model.Message, _ []model.Tool) (model.Reply, error) {
+		n++
+		switch n {
+		case 1:
+			if err := os.WriteFile(filepath.Join(root, "new.bin"), []byte("abc"), 0o600); err != nil {
+				t.Error(err)
+			}
+			return model.Reply{Text: "watching"}, nil
+		case 2:
+			if len(messages) == 0 || !strings.Contains(messages[len(messages)-1].Text, "created new.bin") {
+				t.Errorf("observation = %q", messages[len(messages)-1].Text)
+			}
+			return model.Reply{ToolCalls: []model.ToolCall{{
+				ID: "1", Name: policy.SubmitFile, Arguments: `{"path":"new.bin"}`,
+			}}}, nil
+		default:
+			cancel()
+			return model.Reply{Text: "submitted new.bin"}, nil
+		}
+	}
+	var buf bytes.Buffer
+	err := RunSession(ctx, &buf, Session{
+		Root: root, Complete: complete, Sandbox: box, Record: &memAudit{},
+		Cuckoo: cuckoo.Info{BaseURL: "http://127.0.0.1:8090", Token: "cuckoo-secret"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if box.files != 1 || box.fileBody != "abc" {
+		t.Fatalf("sandbox files=%d body=%q", box.files, box.fileBody)
+	}
+	if !strings.Contains(buf.String(), "cuckoo_submit_file") || !strings.Contains(buf.String(), "new.bin") {
+		t.Fatalf("output = %s", buf.String())
+	}
+}
+
+func TestRunSessionStopsWhenWatchFails(t *testing.T) {
+	root := t.TempDir()
+	orig := pollInterval
+	pollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { pollInterval = orig })
+
+	box := &fakeSandbox{}
+	complete := func(context.Context, provider.Info, []model.Message, []model.Tool) (model.Reply, error) {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+		return model.Reply{Text: "watching"}, nil
+	}
+	err := RunSession(context.Background(), io.Discard, Session{
+		Root: root, Complete: complete, Sandbox: box, Record: &memAudit{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "scan session root") {
+		t.Fatalf("RunSession() error = %v", err)
+	}
+	if box.files != 0 {
+		t.Fatal("cuckoo was called after the watch failed")
 	}
 }
 

@@ -26,6 +26,7 @@ If a tool result says the submission failed, Cuckoo cannot be reached, or the re
 Do not open, execute, or detonate the file yourself. Cuckoo is the only place the sample runs.
 
 ## Report
+Format your output such that it is readable in a terminal window as output (don't use markdown formatting). Ensure output formatting is always consistent.
 
 For each submitted file or URL, report:
 

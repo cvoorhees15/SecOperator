@@ -7,11 +7,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/cvoorhees/secoperator/internal/cuckoo"
 	"github.com/cvoorhees/secoperator/internal/model"
+	"github.com/cvoorhees/secoperator/internal/observe"
 	"github.com/cvoorhees/secoperator/internal/provider"
 )
+
+// pollInterval is how often the session root is scanned after the model goes idle.
+// Tests in this package shorten it.
+var pollInterval = 200 * time.Millisecond
 
 const maxToolRounds = 64
 
@@ -52,6 +59,10 @@ func RunSession(ctx context.Context, w io.Writer, sess Session) error {
 		tasks:   map[int]struct{}{},
 		secrets: []string{sess.Cuckoo.Token, sess.Model.APIKey},
 	}
+	snap, err := observe.Scan(ctx, root)
+	if err != nil {
+		return err
+	}
 	messages := []model.Message{
 		{Role: model.RoleSystem, Text: sessionPrompt(root)},
 		{Role: model.RoleUser, Text: kickoff},
@@ -81,7 +92,22 @@ func RunSession(ctx context.Context, w io.Writer, sess Session) error {
 			started = true
 		}
 		if len(reply.ToolCalls) == 0 {
-			return wait(ctx, w)
+			next, changes, err := waitChanges(ctx, root, snap)
+			if err != nil {
+				if ctx.Err() != nil && started {
+					return wait(ctx, w)
+				}
+				return err
+			}
+			text, err := observation(changes)
+			if err != nil {
+				return err
+			}
+			snap = next
+			messages = append(messages, model.Message{Role: model.RoleUser, Text: text})
+			// An observation is not a tool round. The next model call is.
+			round--
+			continue
 		}
 		messages = append(messages, model.Message{
 			Role:      model.RoleAssistant,
@@ -137,6 +163,60 @@ func resolveRoot(path string) (string, error) {
 		return "", errors.New("session root is not a directory")
 	}
 	return root, nil
+}
+
+func waitChanges(ctx context.Context, root string, prev observe.Snapshot) (observe.Snapshot, []observe.File, error) {
+	timer := time.NewTimer(pollInterval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return observe.Snapshot{}, nil, ctx.Err()
+		case <-timer.C:
+		}
+		next, err := observe.Scan(ctx, root)
+		if err != nil {
+			if ctx.Err() != nil {
+				return observe.Snapshot{}, nil, ctx.Err()
+			}
+			return observe.Snapshot{}, nil, err
+		}
+		changes, err := prev.Changes(next)
+		if err != nil {
+			return observe.Snapshot{}, nil, err
+		}
+		if len(changes) > 0 {
+			return next, changes, nil
+		}
+		prev = next
+		timer.Reset(pollInterval)
+	}
+}
+
+func observation(files []observe.File) (string, error) {
+	var b strings.Builder
+	b.WriteString("Filesystem changes in the session root:\n")
+	skipped := 0
+	for _, file := range files {
+		if strings.ContainsAny(file.Path, "\r\n") || strings.ContainsAny(file.From, "\r\n") {
+			skipped++
+			continue
+		}
+		switch file.Change {
+		case observe.Created:
+			fmt.Fprintf(&b, "created %s\n", file.Path)
+		case observe.Overwritten:
+			fmt.Fprintf(&b, "overwritten %s\n", file.Path)
+		case observe.Renamed:
+			fmt.Fprintf(&b, "renamed %s to %s\n", file.From, file.Path)
+		default:
+			return "", fmt.Errorf("unknown file change %q", file.Change)
+		}
+	}
+	if skipped > 0 {
+		fmt.Fprintf(&b, "skipped %d file change whose name is not a single line\n", skipped)
+	}
+	return b.String(), nil
 }
 
 func wait(ctx context.Context, w io.Writer) error {
