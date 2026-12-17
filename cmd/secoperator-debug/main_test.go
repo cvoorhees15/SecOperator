@@ -64,6 +64,71 @@ func TestMonitorPromptsAndStoresKey(t *testing.T) {
 	}
 }
 
+func TestUpdateOverwritesRecordsWithoutMonitoring(t *testing.T) {
+	origMonitor := startMonitor
+	origComplete := complete
+	t.Cleanup(func() {
+		startMonitor = origMonitor
+		complete = origComplete
+	})
+	startMonitor = func(context.Context, io.Writer, harness.Session) error {
+		t.Error("monitoring started")
+		return nil
+	}
+	complete = func(context.Context, provider.Info, []model.Message, []model.Tool) (model.Reply, error) {
+		t.Error("model was called")
+		return model.Reply{}, nil
+	}
+	const oldKey = "old-model-key"
+	const oldToken = "old-cuckoo-token"
+	const newKey = "new-model-key"
+	const newToken = "new-cuckoo-token"
+	store := &provider.Memory{}
+	if err := store.Save(provider.Info{Provider: provider.OpenAI, APIKey: oldKey}); err != nil {
+		t.Fatal(err)
+	}
+	sandbox := &cuckoo.Memory{}
+	if err := sandbox.Save(cuckoo.Info{BaseURL: "http://127.0.0.1:8090", Token: oldToken}); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	err := run(context.Background(), strings.NewReader("2\n"+newKey+"\n"), &buf, []string{"update"}, store, sandbox)
+	if err == nil {
+		t.Fatal("update succeeded with an incomplete prompt")
+	}
+	got, ok, loadErr := store.Load()
+	if loadErr != nil || !ok || got.Provider != provider.OpenAI || got.APIKey != oldKey {
+		t.Fatalf("model record changed: %+v ok=%v err=%v", got, ok, loadErr)
+	}
+	saved, ok, loadErr := sandbox.Load()
+	if loadErr != nil || !ok || saved.Token != oldToken {
+		t.Fatalf("cuckoo record changed: %+v ok=%v err=%v", saved, ok, loadErr)
+	}
+
+	buf.Reset()
+	input := "2\n" + newKey + "\nhttps://cuckoo.example/api/\n" + newToken + "\n"
+	err = run(context.Background(), strings.NewReader(input), &buf, []string{"update"}, store, sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "monitoring started") || strings.Contains(out, "developer session") || strings.Contains(out, oldKey) || strings.Contains(out, newKey) || strings.Contains(out, oldToken) || strings.Contains(out, newToken) {
+		t.Fatalf("output = %q", out)
+	}
+	if !strings.Contains(out, "Choose a provider:") || !strings.Contains(out, "Base URL:") || !strings.Contains(out, "secoperator-debug: credentials updated") {
+		t.Fatalf("output = %q", out)
+	}
+	got, ok, loadErr = store.Load()
+	if loadErr != nil || !ok || got.Provider != provider.Anthropic || got.APIKey != newKey {
+		t.Fatalf("stored model %+v ok=%v err=%v", got, ok, loadErr)
+	}
+	saved, ok, loadErr = sandbox.Load()
+	if loadErr != nil || !ok || saved.BaseURL != "https://cuckoo.example/api" || saved.Token != newToken {
+		t.Fatalf("stored cuckoo %+v ok=%v err=%v", saved, ok, loadErr)
+	}
+}
+
 func TestMonitorDoesNotStartWhenModelCallFails(t *testing.T) {
 	origComplete := complete
 	origAudit := openAudit
@@ -104,10 +169,12 @@ func TestRun(t *testing.T) {
 Usage:
   secoperator-debug help [command]
   secoperator-debug monitor
+  secoperator-debug update
 
 Commands:
   help      Show command help
   monitor   Run the monitoring loop until interrupted
+  update    Replace the saved credentials
 `
 	const helpHelp = `Usage:
   secoperator-debug help [command]
@@ -118,6 +185,11 @@ Show help for secoperator-debug or for one command.
   secoperator-debug monitor
 
 Run the monitoring loop in a developer session. The first run asks for a model provider and API key, then for the Cuckoo Sandbox base URL and API token, and stores both in the OS keychain. The saved model receives the harness system prompt and can submit session files and URLs to Cuckoo through harness tools. The loop runs until the process receives an interrupt or termination signal.
+`
+	const helpUpdate = `Usage:
+  secoperator-debug update
+
+Ask again for the model provider, API key, Cuckoo Sandbox base URL, and API token, and store those answers in the OS keychain in place of the saved records. This command does not send the harness prompt or start monitoring.
 `
 	const monitorOut = "secoperator-debug: developer session\nagent ready\nsecoperator: monitoring started\nsecoperator: monitoring stopped\n"
 
@@ -134,6 +206,7 @@ Run the monitoring loop in a developer session. The first run asks for a model p
 		{name: "long help", args: []string{"--help"}, want: usage},
 		{name: "help help", args: []string{"help", "help"}, want: helpHelp},
 		{name: "help monitor", args: []string{"help", "monitor"}, want: helpMonitor},
+		{name: "help update", args: []string{"help", "update"}, want: helpUpdate},
 		{
 			name:    "unknown",
 			args:    []string{"secoperator-debug"},
@@ -152,6 +225,11 @@ Run the monitoring loop in a developer session. The first run asks for a model p
 		{
 			name:    "monitor extra",
 			args:    []string{"monitor", "now"},
+			wantErr: `unexpected argument "now"`,
+		},
+		{
+			name:    "update extra",
+			args:    []string{"update", "now"},
 			wantErr: `unexpected argument "now"`,
 		},
 		{name: "monitor", args: []string{"monitor"}, cancel: true, want: monitorOut},

@@ -78,7 +78,7 @@ func Ensure(ctx context.Context, in io.Reader, w io.Writer, store Store) (Info, 
 	if ok {
 		return info, nil
 	}
-	info, err = prompt(ctx, in, w)
+	info, err = Prompt(ctx, in, w)
 	if err != nil {
 		return Info{}, err
 	}
@@ -88,7 +88,8 @@ func Ensure(ctx context.Context, in io.Reader, w io.Writer, store Store) (Info, 
 	return info, nil
 }
 
-func prompt(ctx context.Context, in io.Reader, w io.Writer) (Info, error) {
+// Prompt asks for the Cuckoo base URL and API token. It does not read or write the store.
+func Prompt(ctx context.Context, in io.Reader, w io.Writer) (Info, error) {
 	if _, err := fmt.Fprint(w, "Cuckoo Sandbox API:\n"); err != nil {
 		return Info{}, fmt.Errorf("write prompt: %w", err)
 	}

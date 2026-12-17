@@ -19,7 +19,7 @@ type Command struct {
 // Add a verb here when the regular command grows, then handle it in both
 // cmd/secoperator and cmd/secoperator-debug.
 func Verbs() []string {
-	return []string{"help", "monitor"}
+	return []string{"help", "monitor", "update"}
 }
 
 // EqualVerbs reports whether commands carries Verbs in order.
