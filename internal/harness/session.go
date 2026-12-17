@@ -1,3 +1,4 @@
+// Package harness supervises one agent session.
 package harness
 
 import (
